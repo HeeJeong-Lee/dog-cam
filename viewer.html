@@ -19,6 +19,7 @@
 
   <main>
     <p id="error" class="error" role="alert" hidden></p>
+    <p id="boot" class="hint">앱을 불러오는 중…</p>
 
     <section id="pair" class="card" hidden>
       <h2>카메라 연결</h2>
@@ -55,5 +56,14 @@
       <button id="change-cam" class="text-button">다른 카메라 연결하기</button>
     </section>
   </main>
+  <script>
+    // js 폴더가 없거나 못 불러오면 5초 뒤 원인을 화면에 표시
+    setTimeout(function () {
+      var boot = document.getElementById('boot');
+      if (!boot || boot.hidden) return;
+      boot.className = 'error';
+      boot.textContent = '앱 파일을 불러오지 못했습니다. GitHub 저장소에 js 폴더가 올라갔는지 확인하고, 크롬으로 열었는지 확인해 주세요.';
+    }, 5000);
+  </script>
 </body>
 </html>

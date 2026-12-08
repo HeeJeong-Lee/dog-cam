@@ -25,7 +25,8 @@
         <li>충전기를 연결해 두세요.</li>
         <li>아래 버튼을 누르고 카메라·마이크 권한을 <b>허용</b>하세요.</li>
       </ol>
-      <button id="start" class="primary big">카메라 시작</button>
+      <p id="boot" class="hint">앱을 불러오는 중…</p>
+      <button id="start" class="primary big" disabled>카메라 시작</button>
     </section>
 
     <section id="live" hidden>
@@ -74,6 +75,16 @@
       </section>
     </section>
   </main>
+
+  <script>
+    // js 폴더가 없거나 못 불러오면 5초 뒤 원인을 화면에 표시 (js 폴더 안에 두면 같이 사라지므로 여기에 직접 둔다)
+    setTimeout(function () {
+      var boot = document.getElementById('boot');
+      if (!boot || boot.hidden) return;
+      boot.className = 'error';
+      boot.textContent = '앱 파일을 불러오지 못했습니다. GitHub 저장소에 js 폴더가 올라갔는지 확인하고, 크롬으로 열었는지 확인해 주세요.';
+    }, 5000);
+  </script>
 
   <div id="dimmer" class="dimmer" hidden>
     <p>촬영 중 · 화면을 누르면 돌아갑니다</p>
