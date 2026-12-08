@@ -8,6 +8,7 @@ export const STORAGE_KEYS = Object.freeze({
   camId: 'dogcam.camId',
   sensitivity: 'dogcam.sensitivity',
   viewerTarget: 'dogcam.viewerTarget',
+  cameraId: 'dogcam.cameraId', // 사용자가 고른 렌즈 (광각 등)
 });
 
 // 짖음 감지 기본값

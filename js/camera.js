@@ -7,19 +7,20 @@ import {
 import { sensitivityToThresholdDb, dbToRatio } from './bark-logic.js';
 import { startBarkDetector } from './bark-detector.js';
 import { makeBarkEvent, makeHello } from './protocol.js';
+import { describeCameras, nextCamera, cameraLabel } from './camera-select.js';
 import { $, setStatus, formatTime, renderHistory, mediaErrorMessage, errorMessage } from './ui.js';
 
 const els = {
   start: $('#start'), setup: $('#setup'), live: $('#live'), preview: $('#preview'),
   status: $('#status'), viewers: $('#viewers'), link: $('#viewer-link'), copy: $('#copy-link'),
-  share: $('#share-link'), newId: $('#new-id'), flip: $('#flip'), dim: $('#dim'), dimmer: $('#dimmer'),
+  share: $('#share-link'), newId: $('#new-id'), flip: $('#flip'), cameraName: $('#camera-name'), dim: $('#dim'), dimmer: $('#dimmer'),
   sensitivity: $('#sensitivity'), sensitivityValue: $('#sensitivity-value'),
   meter: $('#meter-fill'), threshold: $('#meter-threshold'), lastBark: $('#last-bark'),
   history: $('#history'), historyEmpty: $('#history-empty'), error: $('#error'),
 };
 
 const app = {
-  stream: null, peer: null, camId: null, facingMode: 'environment',
+  stream: null, peer: null, camId: null, cameras: [],
   viewers: new Map(), history: [], wakeLock: null,
   sensitivity: Number(localStorage.getItem(STORAGE_KEYS.sensitivity)) || BARK_DEFAULTS.sensitivity,
 };
@@ -47,31 +48,94 @@ function viewerUrl(camId) {
 
 // ---------- 카메라·마이크 ----------
 
-async function openMedia(facingMode) {
+const AUDIO_CONSTRAINTS = Object.freeze({ echoCancellation: false, noiseSuppression: false, autoGainControl: false });
+const BACK_CAMERA = Object.freeze({ facingMode: 'environment' });
+
+function byDeviceId(deviceId) {
+  return { deviceId: { exact: deviceId } };
+}
+
+async function openMedia(videoChoice) {
   return navigator.mediaDevices.getUserMedia({
-    video: { facingMode, ...VIDEO_CONSTRAINTS },
-    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    video: { ...videoChoice, ...VIDEO_CONSTRAINTS },
+    audio: AUDIO_CONSTRAINTS,
   });
 }
 
-async function flipCamera() {
-  const nextMode = app.facingMode === 'environment' ? 'user' : 'environment';
+/** 지난번에 고른 렌즈로 시작하고, 그 렌즈를 못 쓰면 기본 후면 카메라로 */
+async function openMediaWithSavedCamera() {
+  const savedId = localStorage.getItem(STORAGE_KEYS.cameraId);
+  if (savedId) {
+    try {
+      return await openMedia(byDeviceId(savedId));
+    } catch (error) {
+      if (error && error.name === 'NotAllowedError') throw error;
+      localStorage.removeItem(STORAGE_KEYS.cameraId);
+    }
+  }
+  return openMedia(BACK_CAMERA);
+}
+
+async function openVideoTrack(deviceId) {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { ...byDeviceId(deviceId), ...VIDEO_CONSTRAINTS } });
+  return stream.getVideoTracks()[0];
+}
+
+function currentCameraId() {
+  return app.stream?.getVideoTracks()[0]?.getSettings().deviceId ?? null;
+}
+
+/** 권한 허용 후에야 렌즈 이름이 보이므로, 카메라를 켠 다음 목록을 읽는다 */
+async function refreshCameraList() {
   try {
-    const videoOnly = await navigator.mediaDevices.getUserMedia({ video: { facingMode: nextMode, ...VIDEO_CONSTRAINTS } });
-    const newTrack = videoOnly.getVideoTracks()[0];
-    app.stream.getVideoTracks().forEach((t) => t.stop());
-    app.stream = new MediaStream([newTrack, ...app.stream.getAudioTracks()]);
-    app.facingMode = nextMode;
-    els.preview.srcObject = app.stream;
-    for (const { call } of app.viewers.values()) replaceVideoTrack(call, newTrack);
+    app.cameras = describeCameras(await navigator.mediaDevices.enumerateDevices());
+  } catch {
+    app.cameras = [];
+  }
+  updateCameraName();
+}
+
+function updateCameraName() {
+  const many = app.cameras.length > 1;
+  els.cameraName.textContent = many
+    ? `현재: ${cameraLabel(app.cameras, currentCameraId())} · 광각이 나올 때까지 눌러 보세요. 고른 렌즈는 기억됩니다.`
+    : '이 폰의 브라우저는 카메라를 1개만 제공합니다.';
+  els.flip.disabled = !many;
+}
+
+function useVideoTrack(track) {
+  app.stream = new MediaStream([track, ...app.stream.getAudioTracks()]);
+  els.preview.srcObject = app.stream;
+  for (const { call } of app.viewers.values()) replaceVideoTrack(call, track);
+}
+
+/** 다음 렌즈로 전환. 안드로이드는 카메라 두 개를 동시에 못 여는 경우가 많아 기존 렌즈를 먼저 끈다. */
+async function switchCamera() {
+  const currentId = currentCameraId();
+  const next = nextCamera(app.cameras, currentId);
+  if (!next || next.deviceId === currentId) return;
+  els.flip.disabled = true;
+  showError('');
+  app.stream.getVideoTracks().forEach((t) => t.stop());
+  try {
+    useVideoTrack(await openVideoTrack(next.deviceId));
+    localStorage.setItem(STORAGE_KEYS.cameraId, next.deviceId);
   } catch (error) {
-    showError(mediaErrorMessage(error));
+    showError(`${next.name} 렌즈를 켤 수 없어 이전 렌즈로 돌아갑니다. (${mediaErrorMessage(error)})`);
+    try {
+      useVideoTrack(await openVideoTrack(currentId));
+    } catch (restoreError) {
+      showError(mediaErrorMessage(restoreError));
+    }
+  } finally {
+    updateCameraName();
   }
 }
 
 function replaceVideoTrack(call, track) {
-  const sender = call?.peerConnection?.getSenders().find((s) => s.track && s.track.kind === 'video');
-  if (sender) sender.replaceTrack(track);
+  const transceiver = call?.peerConnection?.getTransceivers()
+    .find((t) => t.receiver.track && t.receiver.track.kind === 'video');
+  if (transceiver) transceiver.sender.replaceTrack(track);
 }
 
 function takeSnapshot() {
@@ -205,7 +269,7 @@ async function start() {
   els.start.disabled = true;
   els.start.textContent = WAITING_LABEL;
   try {
-    app.stream = await openMedia(app.facingMode);
+    app.stream = await openMediaWithSavedCamera();
   } catch (error) {
     showError(mediaErrorMessage(error));
     els.start.disabled = false;
@@ -215,6 +279,7 @@ async function start() {
   els.preview.srcObject = app.stream;
   els.setup.hidden = true;
   els.live.hidden = false;
+  refreshCameraList();
   try {
     startBarkDetector(app.stream, { getSettings: barkSettings, onLevel, onBark });
   } catch (error) {
@@ -280,7 +345,7 @@ function init() {
   renderHistory(els.history, els.historyEmpty, app.history);
 
   els.start.addEventListener('click', start);
-  els.flip.addEventListener('click', flipCamera);
+  els.flip.addEventListener('click', switchCamera);
   els.copy.addEventListener('click', copyLink);
   els.share.addEventListener('click', shareLink);
   els.newId.addEventListener('click', regenerateId);
